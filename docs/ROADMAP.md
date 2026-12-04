@@ -1,0 +1,149 @@
+# anychart Roadmap: Path to MVP
+
+This document records a change in direction for `anychart` and the phases to a minimal MVP.
+
+## The change in direction
+
+**Before:** `anychart` was planned as a standalone tool. It would have four layers (Fetcher, Modeler, Renderer/Pusher, Interface) and an interactive `cmd.Cmd` REPL as the main way to use it. It would talk to Anytype through `charlesneimog/anytype-client`.
+
+**Now:** `anychart` becomes a **small, installable Python package with a command-line tool that prints JSON**. It serves two users:
+
+1. **People:** one command, or a saved recipe file, renders a chart and updates it on an Anytype page.
+2. **Claude, through the [`clair-anybot`](https://github.com/pennslip-labs/clair-anybot) plugin:** the plugin calls the `anychart` command from a new skill. anychart's JSON output becomes the **standard format for extracting Anytype data and computing stats**, and its recipe format becomes the **standard way charts are added to pages**.
+
+### What changes as a result
+
+| Area | Before | After | Why |
+|---|---|---|---|
+| Primary interface | Interactive REPL (`shell.py`) | `anychart` command with JSON output and recipe files | Claude, through clair-anybot, now does the conversational part. A JSON command is easy for both people and the plugin to use. The REPL moves to after the MVP. |
+| Anytype access | `anytype-client`, with patches to its auth internals | A small standard-library HTTP client calling `/v1` and `/v2` directly | `src/chart_push.py` already calls `/v2` directly. The plugin's scripts use only the standard library, so anychart can be a dependency-free install. |
+| Configuration | `ANYTYPE_API_URL`, default `:31012` | `ANYTYPE_API_KEY`, `ANYTYPE_API_BASE_URL`, `ANYTYPE_API_VERSION`, `ANYTYPE_WRITE_SPACE_ID` (same as clair-anybot). `ANYTYPE_API_URL` is accepted as an alias. | The plugin's SessionStart hook already exports these variables, so anychart works inside Claude with no extra setup. |
+| Write target | First image block on the page | An explicit `--page` and `--block`. Any space other than `ANYTYPE_WRITE_SPACE_ID` is refused. | Supports several charts per page and matches the plugin's write-space safety rule. |
+| Output contracts | Informal | Versioned JSON contracts (`anychart.rows/1`, `anychart.stats/1`, `anychart.recipe/1`) | Gives the plugin and scripts a stable interface to depend on. |
+| Packaging | Loose scripts under `src/` | `pyproject.toml`, `src/anychart/` package, `anychart` command, CI | Lets anyone install it with `pip install git+...@vX.Y`, including the plugin's setup skill. |
+
+### MVP definition
+
+> A user tells Claude *"chart my tasks by status on my Dashboard page"*. The clair-anybot plugin then:
+> 1. Discovers the data.
+> 2. Shows the stats table and a preview PNG.
+> 3. After confirmation, updates a **specific** image block on that page and reads the page back to check the result.
+>
+> A human can do the same with one `anychart run recipe.json` command, including from cron.
+
+---
+
+## Phases
+
+### Phase 0: Foundation
+- [ ] Add `pyproject.toml`. Define the `src/anychart/` package and an `anychart` command entry point.
+- [ ] Split `src/chart_push.py` into three modules:
+  - `client.py`: HTTP client, configuration and auth.
+  - `render.py`: builds the Chart.js config and produces the PNG.
+  - `push.py`: uploads the file, builds the block operation and checks the page afterwards.
+- [ ] Move `src/image_block.py` into `push.py` (or `blocks.py`).
+- [ ] Remove the `input()` prompt for the export folder. Replace it with an `--out` option.
+- [ ] Remove `src/block_update.py` (an old Mermaid script that asks for interactive login when imported), or move it to `examples/legacy/`.
+- [ ] Remove the committed `src/tests/__pycache__/*.pyc`. `.gitignore` already covers it.
+- [ ] Use the same environment variable names as clair-anybot. Send the `Anytype-Version` header on requests.
+- [ ] Drop the `anytype-client` dependency. Write the file upload as a multipart request using only the standard library.
+- [ ] Move tests to `tests/` and import the package, not `sys.path` hacks.
+- [ ] Add a GitHub Actions workflow that runs `pytest`.
+- [ ] Reconcile the docs (see [Documentation changes](#documentation-changes)).
+- [ ] *(clair-anybot repo)* Commit the plugin source (v0.5.1) to its repo. Today the repo holds only a README.
+
+### Phase 1: Extraction (the data standard)
+- [ ] `anychart spaces`, `anychart types`.
+- [ ] `anychart props --type <key>`: lists each property with its key, name, format, how often it is filled, and sample values.
+- [ ] `anychart extract (--type <key> | --list <query/collection id> [--view <id>]) [--format json|csv] [--limit N]`.
+- [ ] Normaliser: turn every property format into a flat value.
+
+  | Format | Becomes |
+  |---|---|
+  | select | the option name |
+  | multi_select | a list of option names |
+  | date | an ISO 8601 string |
+  | number | a float |
+  | checkbox | a boolean |
+  | objects | a list of `{id, name}` |
+  | text, url, email | a string |
+
+  Missing values become `null`.
+- [ ] Output contract `anychart.rows/1`: `{schema, source, fetched_at, columns: [{key, name, format}], rows: [{id, name, type, ...props}]}`.
+- [ ] Record real API responses once and replay them in tests, so no tests need a live Anytype instance.
+
+### Phase 2: Stats (the stats standard)
+- [ ] `anychart stats <source options> --group-by <prop> --agg count|sum|avg|min|max [--value <prop>] [--bucket day|week|month] [--top N] [--sort asc|desc|label] [--fallback "Uncategorized"]`.
+- [ ] Output contract `anychart.stats/1`: `{schema, labels, values, meta: {agg, group_by, value, total_objects, skipped, source}}`.
+- [ ] Each multi-select option counts toward its own group. Rows missing the `--value` property are left out of sums and averages and counted in `meta.skipped`.
+- [ ] Keep the stats code free of API calls, so it can be fully unit-tested. Claude will use this for every count or total instead of counting search results by hand.
+
+### Phase 3: Render and push
+- [ ] `anychart chart <stats options> --type bar|line|pie|doughnut --title ... [--out chart.png]`: builds a Chart.js config from `anychart.stats/1` output, with the default palette and high-DPI output.
+- [ ] Rendering backend: QuickChart for the MVP, behind a renderer interface so an offline backend can be added later.
+- [ ] `anychart push --page <id> --block <id> --image chart.png`: upload the image, then update that block, or insert a new image block when `--block` is omitted and `--insert` is given.
+- [ ] Write-space guard, then read the page back to confirm the image is on it. That second step already exists in `chart_push.py`.
+
+### Phase 4: Recipes (the "easy to use" part)
+- [ ] A JSON schema for `anychart.recipe/1`, based on the draft in `docs/workflows_examples.md` (source, model, chart and target sections).
+- [ ] `anychart validate <recipe>`.
+- [ ] `anychart run <recipe | dir> [--dry-run]`: a dry run prints the stats and writes the PNG without writing to Anytype.
+- [ ] Example recipes in `recipes/examples/`, and cron/systemd timer examples in the docs.
+- [ ] Tag release `v0.1.0`.
+
+### Phase 5: clair-anybot integration (the MVP line)
+- [ ] New `anytype-chart` skill in clair-anybot. Its workflow:
+  1. Run `anychart props`.
+  2. Propose a recipe.
+  3. Show the output of `anychart stats` and a preview from `anychart run --dry-run`.
+  4. Ask the user to confirm.
+  5. Run `anychart run`, which pushes the chart and reads the page back.
+- [ ] `anytype-summarize`: get any count or total from `anychart stats` rather than counting by hand.
+- [ ] `anytype-setup`: check that `anychart --version` matches the pinned version, and install it with `pip install git+https://github.com/pennslip-labs/anychart@v0.1.0` if missing.
+- [ ] Add rows to the plugin's `verified-behaviour.md` ledger for file upload, `/v2` page updates (`update_block`/`insert_blocks`), and reading the objects in a list view. Test them with the existing `anytype_probe.py`.
+
+### After the MVP
+- An offline renderer (Playwright with a bundled `chart.umd.min.js`), so no data leaves the machine.
+- Several charts per page, driven by a single recipe set.
+- Optional: an MCP server, if calling the command line becomes limiting.
+- Optional: the interactive REPL shell from the original plan.
+
+---
+
+## Documentation changes
+
+### Update
+| File | Change |
+|---|---|
+| `README.md` | Fix the broken doc links (`ARCHITECTURE.md`, `SETUP_AND_BOT.md` and `WORKFLOWS.md` don't exist under those names). Replace the status table with the phases above. Fix "working code is in `src/tests/test_chart_push.py`"; it is in `src/chart_push.py`. Update the repository tree, prerequisites (no `anytype-client`) and quickstart (`pip install`, `anychart run --dry-run`). Note that QuickChart sends chart data to quickchart.io. Add a "Use with Claude (clair-anybot)" section. |
+| `docs/bot_api_setup_guide.md` | Replace §3, *"Critical `anytype-client` Authentication Notes"* (patching `_apiEndpoints` and `_headers`), with the plain header-based setup: `Authorization: Bearer` and `Anytype-Version`. Rename variables to `ANYTYPE_API_BASE_URL` and add `ANYTYPE_WRITE_SPACE_ID`. Show both the desktop (`:31009`) and command-line (`:31012`) setups. Keep §§1, 2 and 4. |
+| `docs/system_architecture_layers.md` | Redraw the diagram as extract → stats → render → push, with the command line and the plugin as entry points. Replace the `space.get_listviews()`, `space.get_objects()` and `block.target_object_id` examples with the actual HTTP calls. Add the three JSON contracts. Mark the REPL as post-MVP. |
+| `docs/workflows_examples.md` | Replace §1 (the `anytype-client` script) with `anychart` command examples. Replace §2 (the REPL transcript) with an example Claude conversation using clair-anybot. Keep §3 (the recipe and cron example), updated to the final recipe schema and command names. |
+
+**Optional:** rename the three docs to the names the README already uses (`ARCHITECTURE.md`, `SETUP_AND_BOT.md`, `WORKFLOWS.md`). Otherwise, change the README to use the current file names. Either works, as long as the two match.
+
+### Remove
+| Item | Reason |
+|---|---|
+| Every mention of `charlesneimog/anytype-client` and the `@auth_required` workaround | The dependency is being dropped. |
+| The REPL commands and transcript as the main workflow | Moved to after the MVP. Claude now fills the conversational role. |
+| "Replaces the first image block" wording | Pushes now target a specific block. |
+
+### Add
+| File | Content |
+|---|---|
+| `docs/ROADMAP.md` | This document. |
+| `docs/CLI.md` | Reference for every command and option, with exit codes. |
+| `docs/CONTRACTS.md` | The `anychart.rows/1`, `anychart.stats/1` and `anychart.recipe/1` formats, with examples, how they are versioned, and the compatibility promise to clair-anybot. |
+| `docs/CLAIR_ANYBOT.md` | How the plugin installs, finds and calls anychart; the environment variables they share; and the write-space safety rule. |
+| `schemas/recipe.schema.json` | The schema `anychart validate` checks against (Phase 4). |
+| `CHANGELOG.md` | Starts at `v0.1.0`. |
+
+---
+
+## Open decisions
+
+1. **QuickChart and privacy:** QuickChart receives the chart's labels and values. Is that acceptable for the MVP, or should the offline renderer move before the MVP?
+2. **Dependence on the `/v2` API:** updating page blocks needs the pre-release `/v2` API, which is still untested in the plugin's ledger (D10). Is that acceptable, or do we need a `/v1` fallback, such as inserting a new image and deleting the old one?
+3. **How the plugin gets anychart:** install a pinned git tag (recommended) or copy the code into the plugin.
+4. **Where recipes live:** in this repo or the user's own folder (`recipes/`), or inside the Anytype space as an object that Claude can read.

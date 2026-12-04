@@ -55,6 +55,8 @@ flowchart LR
 
 ## Project Status & Roadmap
 
+> **Direction change:** anychart is moving to a JSON-first command-line tool that the clair-anybot Claude plugin will also use. See **[`docs/ROADMAP.md`](docs/ROADMAP.md)** for the MVP phases and the documentation changes that will follow. The table below describes the original plan and will be replaced during Phase 0.
+
 | Layer / Component | Module | Status | Description |
 | :--- | :--- | :--- | :--- |
 | **Chart Renderer & Pusher** | `src/tests/test_chart_push.py` *(to be extracted to `pusher.py`)* | **Working** | Renders Chart.js configs to high-DPI PNGs, authenticates via unscoped `/v1` API key, uploads to space, and replaces existing Image blocks in-place. |
