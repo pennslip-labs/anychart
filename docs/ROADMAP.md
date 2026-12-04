@@ -30,6 +30,53 @@ This document records a change in direction for `anychart` and the phases to a m
 > 3. After confirmation, updates a **specific** image block on that page and reads the page back to check the result.
 >
 > A human can do the same with one `anychart run recipe.json` command, including from cron.
+>
+> Recipes can also live **inside the Anytype space** as *Chart Recipe* objects, using a ready-made type this repo provides as an import bundle. clair-anybot can then find and refresh every chart in a space without access to local files.
+
+---
+
+## Recipes
+
+A **recipe** is a small JSON file that saves one chart's full definition: where the data comes from, how it's counted, how it's drawn, and which block it goes into. Running it again later reproduces the same chart from fresh data, so nobody has to choose the data and options by hand each time.
+
+### What one contains (`anychart.recipe/1`, draft)
+
+```json
+{
+  "schema": "anychart.recipe/1",
+  "name": "Sprint tasks by status",
+  "space_id": "bafyrei...space",
+  "source": { "list": "bafyrei...query", "view": null },
+  "model":  { "group_by": "status", "agg": "count", "sort": "desc", "fallback": "Uncategorized" },
+  "chart":  { "type": "bar", "title": "Sprint Task Breakdown" },
+  "target": { "page_id": "bafyrei...dashboard", "block_id": "bafyrei...imageblock" }
+}
+```
+
+| Section | Command it replaces | What it answers |
+|---|---|---|
+| `source` | `anychart extract --type/--list` | Which objects to read: a type (`"type": "task"`), or a Query or Collection you already filter in Anytype (`"list"`) |
+| `model` | `anychart stats --group-by --agg ...` | How to turn objects into numbers |
+| `chart` | `anychart chart --type --title` | How to draw it |
+| `target` | `anychart push --page --block` | Which image block on which page to update in place |
+
+`anychart run recipe.json` runs extract → stats → chart → push in one step. `--dry-run` stops before writing to Anytype and only prints the stats table and saves the PNG.
+
+### What recipes are for
+
+1. **Ease of use for people.** A full chart refresh is one command instead of four commands with ten options. A folder of recipes (`anychart run recipes/`) refreshes a whole dashboard, and cron or a systemd timer can run it.
+2. **The handover between Claude and automation.** In the clair-anybot `anytype-chart` skill, Claude explores the data with `props` and `stats`, then *writes a recipe* as the result of the conversation. The user reviews it, Claude dry-runs it, and once confirmed it's saved. From then on the chart refreshes without Claude.
+3. **The standard format for adding charts to pages.** The plugin and people use one checked format (`schemas/recipe.schema.json`, `anychart validate`) instead of each writing their own push logic. Each recipe declares its exact target block, which makes several charts per page safe. The write-space guard checks `space_id` before anything is written.
+4. **Something to review and version.** It's plain JSON, so it can sit in git, be compared in a diff, and be read before it touches a space.
+
+### Where recipes live (decided)
+
+| Form | When | Used by |
+|---|---|---|
+| **JSON file** (`recipes/*.json`) | From the start; the main form while anychart is in development | People, cron, CI, and clair-anybot when it has file access |
+| **Chart Recipe object in an Anytype space** | Part of the MVP (Phase 4b) | People editing recipes in the Anytype app, and clair-anybot reading recipes straight from the space |
+
+The JSON file is the **canonical format**. A Chart Recipe object is read by converting it to `anychart.recipe/1` and passing it through the same validation, so both forms behave identically when run.
 
 ---
 
@@ -85,10 +132,42 @@ This document records a change in direction for `anychart` and the phases to a m
 - [ ] Write-space guard, then read the page back to confirm the image is on it. That second step already exists in `chart_push.py`.
 
 ### Phase 4: Recipes (the "easy to use" part)
-- [ ] A JSON schema for `anychart.recipe/1`, based on the draft in `docs/workflows_examples.md` (source, model, chart and target sections).
+
+#### 4a. Recipe files
+- [ ] A JSON schema for `anychart.recipe/1` in `schemas/recipe.schema.json`, based on the draft in [Recipes](#recipes).
 - [ ] `anychart validate <recipe>`.
 - [ ] `anychart run <recipe | dir> [--dry-run]`: a dry run prints the stats and writes the PNG without writing to Anytype.
 - [ ] Example recipes in `recipes/examples/`, and cron/systemd timer examples in the docs.
+
+#### 4b. The Chart Recipe type for Anytype (in-space recipes)
+A ready-made **AnyBlock v2 import bundle** in this repo (`anytype/chart-recipe/`) that adds a *Chart Recipe* type to a space. Users import it once, through Space Settings → Import → Any-Block or clair-anybot's `anytype-build-import` skill. After that, recipes can be created and edited as ordinary Anytype objects.
+
+- [ ] Bundle layout, matching the plugin's AnyBlock authoring format: `index.json`, `properties.json`, `types/chart-recipe.json` (with a table view of all recipes), and one example object.
+- [ ] The type's properties map one-to-one onto `anychart.recipe/1`. The space is implied by where the object lives. Names carry a `Chart` prefix so they don't clash with users' existing properties such as `Status` or `Source`. The plugin reports a conflict when a property already exists with a different format.
+
+  | Property | Format | Recipe field |
+  |---|---|---|
+  | Name | text (title) | `name` |
+  | Chart source | objects (a Query or Collection) | `source.list` |
+  | Chart source type | text (type key) | `source.type` (alternative to Chart source) |
+  | Chart group by | text (property key) | `model.group_by` |
+  | Chart aggregation | select: count, sum, avg, min, max | `model.agg` |
+  | Chart value property | text (property key) | `model.value` |
+  | Chart time bucket | select: none, day, week, month | `model.bucket` |
+  | Chart sort | select: desc, asc, label | `model.sort` |
+  | Chart top N | number | `model.top` |
+  | Chart type | select: bar, line, pie, doughnut | `chart.type` |
+  | Chart title | text | `chart.title` |
+  | Chart target page | objects | `target.page_id` |
+  | Chart target block | text (block id) | `target.block_id` |
+  | Chart enabled | checkbox | skipped by `run --space` when off |
+  | Chart last run | date | written back after a run (optional, write space only) |
+  | Chart last result | text | `ok`, or the error message (optional, write space only) |
+
+- [ ] `anychart recipe from-object <object id>` converts a Chart Recipe object to `anychart.recipe/1` JSON. `anychart recipe to-bundle <recipe.json>` produces an AnyBlock object file, so a file recipe can be imported into a space.
+- [ ] `anychart run --space <id> [--dry-run]` runs every enabled Chart Recipe in a space.
+- [ ] Check the bundle with the plugin's `validate_bundle.py` in CI.
+- [ ] Before relying on it, verify the import with clair-anybot's probe. Rows I1–I3 of the verified-behaviour ledger cover whether types, properties and select options import as declared, and are still untested.
 - [ ] Tag release `v0.1.0`.
 
 ### Phase 5: clair-anybot integration (the MVP line)
@@ -98,6 +177,8 @@ This document records a change in direction for `anychart` and the phases to a m
   3. Show the output of `anychart stats` and a preview from `anychart run --dry-run`.
   4. Ask the user to confirm.
   5. Run `anychart run`, which pushes the chart and reads the page back.
+  6. Save the recipe as a file, or as a Chart Recipe object in the space, whichever the user prefers.
+- [ ] The `anytype-chart` skill can also list and refresh the Chart Recipe objects already in a space ("refresh my dashboard charts"), offering to import the Chart Recipe bundle first if the type is missing.
 - [ ] `anytype-summarize`: get any count or total from `anychart stats` rather than counting by hand.
 - [ ] `anytype-setup`: check that `anychart --version` matches the pinned version, and install it with `pip install git+https://github.com/pennslip-labs/anychart@v0.1.0` if missing.
 - [ ] Add rows to the plugin's `verified-behaviour.md` ledger for file upload, `/v2` page updates (`update_block`/`insert_blocks`), and reading the objects in a list view. Test them with the existing `anytype_probe.py`.
@@ -136,7 +217,9 @@ This document records a change in direction for `anychart` and the phases to a m
 | `docs/CLI.md` | Reference for every command and option, with exit codes. |
 | `docs/CONTRACTS.md` | The `anychart.rows/1`, `anychart.stats/1` and `anychart.recipe/1` formats, with examples, how they are versioned, and the compatibility promise to clair-anybot. |
 | `docs/CLAIR_ANYBOT.md` | How the plugin installs, finds and calls anychart; the environment variables they share; and the write-space safety rule. |
-| `schemas/recipe.schema.json` | The schema `anychart validate` checks against (Phase 4). |
+| `schemas/recipe.schema.json` | The schema `anychart validate` checks against (Phase 4a). |
+| `docs/RECIPES.md` | A user guide to recipes: both forms, every field, examples and scheduling. Built out from the [Recipes](#recipes) section above. |
+| `anytype/chart-recipe/` | The Chart Recipe AnyBlock v2 import bundle (Phase 4b), with a short README on how to import it. |
 | `CHANGELOG.md` | Starts at `v0.1.0`. |
 
 ---
@@ -146,4 +229,4 @@ This document records a change in direction for `anychart` and the phases to a m
 1. **QuickChart and privacy:** QuickChart receives the chart's labels and values. Is that acceptable for the MVP, or should the offline renderer move before the MVP?
 2. **Dependence on the `/v2` API:** updating page blocks needs the pre-release `/v2` API, which is still untested in the plugin's ledger (D10). Is that acceptable, or do we need a `/v1` fallback, such as inserting a new image and deleting the old one?
 3. **How the plugin gets anychart:** install a pinned git tag (recommended) or copy the code into the plugin.
-4. **Where recipes live:** in this repo or the user's own folder (`recipes/`), or inside the Anytype space as an object that Claude can read.
+4. ~~**Where recipes live.**~~ **Decided:** JSON files during development and as the canonical format, plus a Chart Recipe type, shipped as an import bundle in this repo, for in-space recipes in the MVP. See [Recipes](#recipes).
