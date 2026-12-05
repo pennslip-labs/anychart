@@ -1,0 +1,37 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "anychart"
+dynamic = ["version"]
+description = "Render charts from Anytype data and update them in place on Anytype pages."
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.10"
+# No required dependencies: anychart uses only the Python standard library,
+# so the clair-anybot plugin (and anyone else) can install it anywhere.
+dependencies = []
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Environment :: Console",
+    "Topic :: Scientific/Engineering :: Visualization",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=7"]
+
+[project.scripts]
+anychart = "anychart.cli:main"
+
+[project.urls]
+Repository = "https://github.com/pennslip-labs/anychart"
+
+[tool.setuptools.dynamic]
+version = { attr = "anychart.__version__" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
