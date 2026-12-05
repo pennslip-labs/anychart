@@ -1,189 +1,175 @@
 # Workflows & Usage Examples
 
-This document illustrates the current working chart-push workflow alongside the planned workflows for the Fetcher, Modeler, Interactive Shell, and automated Recipe CLI.
+This document shows what works today (Phase 0) and how the planned workflows will look. Command details are in [`CLI.md`](CLI.md); the phases are in [`ROADMAP.md`](ROADMAP.md).
 
 ---
 
-## 1. Current Workflow: Rendering & Pushing a Chart (Working)
+## 1. Today: check the connection and push the demo chart
 
-The verified baseline in `src/tests/test_chart_push.py` demonstrates authenticating against the local API with an unscoped `/v1` key, rendering a Chart.js bar graph via QuickChart, and replacing an existing Image block in-place:
+### Configure once
 
-```python
-import os
-import requests
-from anytype import Anytype
-
-API_URL = os.getenv("ANYTYPE_API_URL", "http://127.0.0.1:31012")
-API_KEY = os.environ["ANYTYPE_API_KEY"]
-SPACE_ID = os.environ["ANYTYPE_SPACE_ID"]
-PAGE_ID = os.environ["ANYTYPE_PAGE_ID"]
-OUTPUT_PNG = "sample_chartjs.png"
-
-# 1. Build Chart.js specification
-chart_config = {
-    "type": "bar",
-    "data": {
-        "labels": ["Done", "In Progress", "To Do"],
-        "datasets": [
-            {
-                "label": "Tasks",
-                "data": [14, 6, 10],
-                "backgroundColor": ["#4CAF50", "#2196F3", "#FF9800"],
-                "borderRadius": 6,
-            }
-        ],
-    },
-    "options": {
-        "plugins": {
-            "legend": {"display": False},
-            "title": {"display": True, "text": "Task Status Breakdown"},
-        },
-        "scales": {"y": {"beginAtZero": True}},
-    },
-}
-
-# 2. Render high-DPI PNG via QuickChart
-res = requests.post(
-    "https://quickchart.io/chart",
-    json={"chart": chart_config, "width": 800, "height": 450, "devicePixelRatio": 2},
-    timeout=15,
-)
-res.raise_for_status()
-with open(OUTPUT_PNG, "wb") as f:
-    f.write(res.content)
-
-# 3. Authenticate client with unscoped /v1 key (bypassing interactive /v2 pairing)
-client = Anytype()
-client.api_url = API_URL
-client.token = API_KEY
-if hasattr(client, "_apiEndpoints"):
-    client._apiEndpoints.api_url = API_URL
-    client._apiEndpoints.token = API_KEY
-    client._apiEndpoints._headers["Authorization"] = f"Bearer {API_KEY}"
-
-# 4. Upload PNG and swap target Image block in-place
-space = client.get_space(SPACE_ID)
-page = space.get_object(PAGE_ID)
-uploaded_file = space.upload_file(OUTPUT_PNG)
-
-updated = False
-for block in page.blocks:
-    if getattr(block, "type", None) == "image":
-        block.target_object_id = uploaded_file.id
-        page.update_block(block)
-        updated = True
-        break
-
-if not updated:
-    page.add_image(uploaded_file)
-    space.update_object(page)
+```bash
+export ANYTYPE_API_KEY="your_api_key"
+export ANYTYPE_API_BASE_URL="http://127.0.0.1:31012"   # anytype-cli; the desktop app is 31009
+export ANYTYPE_WRITE_SPACE_ID="lr5sfu"
 ```
 
----
+### Check everything is reachable
 
-## 2. Planned Workflow: Interactive Modeling Shell (`shell.py`)
-
-Once the Fetcher and Modeler layers are wired into the `cmd.Cmd` REPL, exploring an unfamiliar space and shaping a chart interactively follows this session flow:
-
-```text
-$ python3 -m anychart.shell
-Welcome to anychart shell. Type 'help' or '?' to list commands.
-
-anychart> spaces
-  [0] Personal Vault (bafyreigwxsgb...)
-anychart> use 0
-Active space: Personal Vault
-
-anychart> types
-  Available types: task, page, note, expense, habit
-
-anychart> fetch --type task
-  Fetched 42 objects of type 'task'.
-
-anychart> props
-  Discovered properties:
-    - status (Select): Done, In Progress, To Do
-    - priority (Select): High, Medium, Low
-    - estimate (Number): 1.0 .. 8.0
-    - due_date (Date)
-
-anychart> model count --group-by status --sort desc
-  ┌─────────────┬───────┐
-  │ status      │ count │
-  ├─────────────┼───────┤
-  │ Done        │ 18    │
-  │ To Do       │ 15    │
-  │ In Progress │ 9     │
-  └─────────────┴───────┘
-
-anychart> chart --type bar --title "Sprint Task Breakdown"
-  Chart.js config built (type=bar).
-
-anychart> push bafyreihfrv4ks5ah3x3opcwzo6i5kjkydynlnw6mmrp7fac3c6hc5ov4dq
-  -> Uploaded PNG and updated Image block in-place!
-
-anychart> save-recipe recipes/sprint_tasks.json
-  -> Saved reusable recipe to recipes/sprint_tasks.json
+```console
+$ anychart doctor --format table
+ok: yes
+anychart_version: 0.1.0.dev0
+base_url: http://127.0.0.1:31012
+api_version: 2025-11-08
+checks:
+  check        status  detail
+  api key      ok      ANYTYPE_API_KEY is set
+  connection   ok      reached http://127.0.0.1:31012 (API 2025-11-08)
+  spaces       ok      the key can see 2 space(s)
+  write space  ok      writes go to 'claude testing grounds' only
+...
 ```
 
----
+Without `--format table`, the same result is printed as `anychart.doctor/1` JSON.
 
-## 3. Planned Workflow: Automated Recipe Execution (`cli.py` + Cron)
+### Render the demo chart, then put it on a page
 
-Saving an interactive session as a JSON recipe bridges ad-hoc exploration with scheduled automation:
+```bash
+# Render only: writes ./charts/anychart-demo.png
+anychart demo --out charts/
 
-```mermaid
-sequenceDiagram
-    autonumber
-    participant Cron as Cron / Scheduler
-    participant CLI as anychart cli.py
-    participant API as anytype serve (:31012)
-    participant QC as QuickChart / Playwright
-    participant Page as Anytype Dashboard Page
+# Render and update the page's first image block (or add one if there is none)
+anychart demo --push --page <page_id>
 
-    Cron->>CLI: anychart run recipes/sprint_tasks.json
-    CLI->>API: Fetch objects from query_id / type
-    API-->>CLI: Return raw Anytype objects
-    CLI->>CLI: Modeler aggregates (group_by, mode)
-    CLI->>QC: Render updated Chart.js PNG
-    QC-->>CLI: Return high-DPI PNG bytes
-    CLI->>API: space.upload_file() + page.update_block()
-    API-->>Page: Syncs updated Image block to Desktop & Mobile
+# Update one particular image block
+anychart demo --push --page <page_id> --block <block_id>
 ```
-
-### Example Recipe File (`recipes/sprint_tasks.json`)
 
 ```json
 {
-  "name": "Sprint Task Breakdown",
-  "space_id": "YOUR_SPACE_ID",
-  "source": {
-    "mode": "query",
-    "query_id": "YOUR_QUERY_OR_COLLECTION_ID"
-  },
-  "model": {
-    "aggregation": "count",
-    "group_by": "status",
-    "fallback": "Uncategorized",
-    "sort": "desc"
-  },
-  "chart": {
-    "type": "bar",
-    "title": "Sprint Task Breakdown",
-    "palette": ["#4CAF50", "#2196F3", "#FF9800", "#9C27B0"]
-  },
-  "target": {
-    "page_id": "YOUR_DASHBOARD_PAGE_ID",
-    "block_id": "OPTIONAL_SPECIFIC_IMAGE_BLOCK_ID"
+  "schema": "anychart.demo/1",
+  "renderer": "quickchart",
+  "image": { "path": "/home/me/charts/anychart-demo.png", "bytes": 26604 },
+  "push": {
+    "space_id": "lr5sfu",
+    "page_id": "bafyrei...",
+    "file_id": "bafyrei...",
+    "block_id": "6a1f2c",
+    "action": "replaced",
+    "verified": true,
+    "warnings": []
   }
 }
 ```
 
-### Scheduling with Cron
+`verified: true` means anychart read the page back and found the new image on it. If something goes wrong, the output is `anychart.error/1` and the exit code says what kind of failure it was (see [`CLI.md`](CLI.md#exit-codes)).
 
-With `anytype --data-dir ~/.anytype-bot serve` running in the background, schedule periodic dashboard refreshes:
+### Use it from Python
+
+The same building blocks can be used in code:
+
+```python
+from pathlib import Path
+
+from anychart.client import Client
+from anychart.config import Settings
+from anychart.push import push_image
+from anychart.render import QuickChartRenderer
+
+client = Client(Settings.from_env())
+png = QuickChartRenderer().render({
+    "type": "pie",
+    "data": {"labels": ["Done", "To Do"], "datasets": [{"data": [18, 15]}]},
+})
+Path("status.png").write_bytes(png)
+result = push_image(client, client.write_space(), "<page_id>", Path("status.png"))
+print(result.to_dict())
+```
+
+---
+
+## 2. Planned: charting with Claude (clair-anybot, Phase 5)
+
+With the clair-anybot plugin installed, the conversation replaces the interactive shell from the original plan. Claude runs the `anychart` commands and shows you the results before writing anything:
+
+```text
+You:    Chart my tasks by status on my Dashboard page.
+
+Claude: (runs `anychart props --type task`)
+        Your tasks have Status (select: Done, In Progress, To Do), Priority,
+        Estimate (number) and Due date. I'll count them by Status.
+
+        (runs `anychart stats --type task --group-by status --agg count`)
+        | Status      | Count |
+        | Done        | 18    |
+        | To Do       | 15    |
+        | In Progress | 9     |
+
+        (runs `anychart run sprint-tasks.json --dry-run`)
+        Here's the preview [chart image]. Shall I put it on Dashboard,
+        replacing the image block under "Sprint"?
+
+You:    Yes, and keep it updated.
+
+Claude: (runs `anychart run sprint-tasks.json`)
+        Done: the chart is on Dashboard, confirmed by reading the page back.
+        I saved the recipe as a Chart Recipe in your space, so
+        `anychart run --space <id>` (or asking me) refreshes it.
+```
+
+---
+
+## 3. Planned: recipes and scheduled refreshes (Phase 4)
+
+A recipe saves one chart's full definition, so it can be refreshed without choosing the data again. Recipes are described in full in [`ROADMAP.md`](ROADMAP.md#recipes).
+
+### Example recipe (`recipes/sprint_tasks.json`, `anychart.recipe/1` draft)
+
+```json
+{
+  "schema": "anychart.recipe/1",
+  "name": "Sprint tasks by status",
+  "space_id": "lr5sfu",
+  "source": { "list": "YOUR_QUERY_OR_COLLECTION_ID", "view": null },
+  "model":  { "group_by": "status", "agg": "count", "sort": "desc", "fallback": "Uncategorized" },
+  "chart":  { "type": "bar", "title": "Sprint Task Breakdown" },
+  "target": { "page_id": "YOUR_DASHBOARD_PAGE_ID", "block_id": "YOUR_IMAGE_BLOCK_ID" }
+}
+```
+
+```bash
+anychart validate recipes/sprint_tasks.json
+anychart run recipes/sprint_tasks.json --dry-run   # stats + PNG, nothing written
+anychart run recipes/                              # refresh every chart in the folder
+```
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant Cron as Cron / systemd timer
+    participant CLI as anychart run
+    participant API as Anytype /v2
+    participant QC as QuickChart
+    participant Page as Dashboard page
+
+    Cron->>CLI: anychart run recipes/
+    CLI->>API: list objects (Query, Collection or type)
+    API-->>CLI: objects
+    CLI->>CLI: stats (group, count/sum/avg)
+    CLI->>QC: render Chart.js 4 config
+    QC-->>CLI: PNG
+    CLI->>API: upload + patch image block (If-Match)
+    CLI->>API: read the page back
+    API-->>Page: synced to desktop and mobile
+```
+
+### Scheduling with cron
+
+With `anytype serve` running for the bot account:
 
 ```cron
-# Refresh the Sprint Task Breakdown chart every 30 minutes
-*/30 * * * * cd /path/to/anychart && ANYTYPE_API_KEY="your_key" python3 -m anychart.cli run recipes/sprint_tasks.json >> /tmp/anychart.log 2>&1
+# Refresh every dashboard chart every 30 minutes.
+# Put the key in an env file only you can read (chmod 600), not in the crontab.
+*/30 * * * * cd /path/to/anychart && . ./anychart.env && anychart run recipes/ >> /tmp/anychart.log 2>&1
 ```

@@ -83,26 +83,42 @@ The JSON file is the **canonical format**. A Chart Recipe object is read by conv
 ## Phases
 
 ### Phase 0: Foundation
-- [ ] Add `pyproject.toml`. Define the `src/anychart/` package and an `anychart` command entry point.
-- [ ] Split `src/chart_push.py` into three modules:
-  - `client.py`: HTTP client, configuration and auth.
-  - `render.py`: builds the Chart.js config and produces the PNG.
-  - `push.py`: uploads the file, builds the block operation and checks the page afterwards.
-- [ ] Move `src/image_block.py` into `push.py` (or `blocks.py`).
-- [ ] Remove the `input()` prompt for the export folder. Replace it with an `--out` option.
-- [ ] Remove `src/block_update.py` (an old Mermaid script that asks for interactive login when imported), or move it to `examples/legacy/`.
-- [ ] Remove the committed `src/tests/__pycache__/*.pyc`. `.gitignore` already covers it.
-- [ ] Use the same environment variable names as clair-anybot. Send the `Anytype-Version` header on requests.
-- [ ] Drop the `anytype-client` dependency. Write the file upload as a multipart request using only the standard library.
-- [ ] Move tests to `tests/` and import the package, not `sys.path` hacks.
-- [ ] Add a GitHub Actions workflow that runs `pytest`.
-- [ ] Reconcile the docs (see [Documentation changes](#documentation-changes)).
-- [ ] *(clair-anybot repo)* Commit the plugin source (v0.5.1) to its repo. Today the repo holds only a README.
+**Status: done**, apart from one check against a live Anytype (see the last item).
+
+- [x] Add `pyproject.toml`. Define the `src/anychart/` package and an `anychart` command entry point (also `python -m anychart`). No required dependencies.
+- [x] Split `src/chart_push.py` into modules:
+  - `config.py`: settings.
+  - `http.py`: transport.
+  - `client.py`: `/v2` client and write-space guard.
+  - `render.py`: Chart.js config and the renderer.
+  - `push.py`: upload, patch and verify.
+  - `output.py`: output envelopes.
+  - `errors.py`: error types and exit codes.
+  - `cli.py`: the command line.
+- [x] Move `src/image_block.py` into `push.py`. Its six tests carry over unchanged.
+- [x] Remove the `input()` prompt for the export folder. Replace it with an `--out` option.
+- [x] Remove `src/block_update.py`.
+- [x] Remove the committed `src/tests/__pycache__/*.pyc`, and extend `.gitignore`.
+- [x] Use the same environment variable names as clair-anybot, and send the `Anytype-Version` header.
+- [x] Drop the `anytype-client` and `requests` dependencies. Move everything to `/v2`, including the multipart upload.
+- [x] Move tests to `tests/`, with a fake Anytype transport (`tests/conftest.py`).
+- [x] Add a GitHub Actions workflow: `pytest` on Python 3.10–3.14, and a check that a plain install pulls in no other packages.
+- [x] Reconcile the docs (see [Documentation changes](#documentation-changes)), and add `docs/CLI.md` and `CHANGELOG.md`.
+- [x] *(clair-anybot repo)* Commit the plugin source (v0.5.1). It's on that repo's `import-synced-plugin` branch, with the probe notes and test runs, **but is not merged into `main` yet**.
+- [ ] **Run `anychart doctor` and `anychart demo --push` once against a live Anytype**, using the bot on 31012 and a page in the write space. CI and the tests use a fake API, so this is the one check they can't cover.
+
+Groundwork added beyond the original list, because Phase 1 and later phases depend on it:
+
+- **Contracts:** versioned JSON envelopes (`anychart.<name>/1`) on stdout, `--format table`, the `anychart.error/1` envelope, and exit codes 0–6 (see [`CLI.md`](CLI.md)).
+- **Write-space guard:** lives in the client, so no command can skip it. It treats the compact (`lr5sfu`) and full spellings of a space id as the same space. The plugin's plain string comparison would not.
+- **Fixture recording:** `ANYCHART_RECORD_DIR` saves API responses without the key, ready for Phase 1 fixtures.
+- **Rendering fix:** QuickChart now gets Chart.js 4. Its default, Chart.js 2, silently ignored the title, legend and y-axis options.
+- **Commands:** `anychart doctor` (connection and grant check) and `anychart demo` (the old push script, now built on the new modules).
 
 ### Phase 1: Extraction (the data standard)
 - [ ] `anychart spaces`, `anychart types`.
 - [ ] `anychart props --type <key>`: lists each property with its key, name, format, how often it is filled, and sample values.
-- [ ] `anychart extract (--type <key> | --list <query/collection id> [--view <id>]) [--format json|csv] [--limit N]`.
+- [ ] `anychart extract (--type <key> | --list <query/collection id> [--view <id>]) [--limit N]`. Add `csv` to the global `--format` option (`json|table|csv`), rather than giving `extract` its own `--format`.
 - [ ] Normaliser: turn every property format into a flat value.
 
   | Format | Becomes |
@@ -117,7 +133,11 @@ The JSON file is the **canonical format**. A Chart Recipe object is read by conv
 
   Missing values become `null`.
 - [ ] Output contract `anychart.rows/1`: `{schema, source, fetched_at, columns: [{key, name, format}], rows: [{id, name, type, ...props}]}`.
-- [ ] Record real API responses once and replay them in tests, so no tests need a live Anytype instance.
+- [ ] Record real API responses once (`ANYCHART_RECORD_DIR`) from the write space, and replay them in tests through `FakeAnytype`.
+- [ ] Account for what the clair-anybot probe round found (`notes/2026-11-25-probe-round.md` there):
+  - Request properties with `fields=a,b`. `client.encode_params` already does this. The `fields[]=` form is silently ignored.
+  - If list rows still come back without values, fall back to `GET` on each object.
+  - Stored values are not type-checked, so `"abc"` can sit in a number property. The normaliser must count such values in `meta.skipped` rather than crash or count them as numbers.
 
 ### Phase 2: Stats (the stats standard)
 - [ ] `anychart stats <source options> --group-by <prop> --agg count|sum|avg|min|max [--value <prop>] [--bucket day|week|month] [--top N] [--sort asc|desc|label] [--fallback "Uncategorized"]`.
@@ -193,6 +213,8 @@ A ready-made **AnyBlock v2 import bundle** in this repo (`anytype/chart-recipe/`
 
 ## Documentation changes
 
+> **Phase 0 status:** every *Update* and *Remove* item below is done, and `docs/CLI.md` and `CHANGELOG.md` are added. The README now links to the current file names, so the files were not renamed. `CLI.md` and `CHANGELOG.md` grow with each phase. The other *Add* items arrive with the phases that need them: `CONTRACTS.md` and `CLAIR_ANYBOT.md` by Phase 5, and `RECIPES.md`, the recipe schema and the bundle in Phase 4.
+
 ### Update
 | File | Change |
 |---|---|
@@ -201,7 +223,7 @@ A ready-made **AnyBlock v2 import bundle** in this repo (`anytype/chart-recipe/`
 | `docs/system_architecture_layers.md` | Redraw the diagram as extract → stats → render → push, with the command line and the plugin as entry points. Replace the `space.get_listviews()`, `space.get_objects()` and `block.target_object_id` examples with the actual HTTP calls. Add the three JSON contracts. Mark the REPL as post-MVP. |
 | `docs/workflows_examples.md` | Replace §1 (the `anytype-client` script) with `anychart` command examples. Replace §2 (the REPL transcript) with an example Claude conversation using clair-anybot. Keep §3 (the recipe and cron example), updated to the final recipe schema and command names. |
 
-**Optional:** rename the three docs to the names the README already uses (`ARCHITECTURE.md`, `SETUP_AND_BOT.md`, `WORKFLOWS.md`). Otherwise, change the README to use the current file names. Either works, as long as the two match.
+~~**Optional:** rename the three docs to the names the README already uses.~~ **Decided:** the README now links to the current file names.
 
 ### Remove
 | Item | Reason |
