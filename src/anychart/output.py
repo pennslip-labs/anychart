@@ -92,6 +92,6 @@ def _columns(rows: list[dict[str, Any]]) -> list[str]:
         keys.extend(k for k in row if k not in keys)
     cells = [[_scalar(row.get(k)) for k in keys] for row in rows]
     widths = [max(len(k), *(len(c[i]) for c in cells)) for i, k in enumerate(keys)]
-    header = "  ".join(k.ljust(w) for k, w in zip(keys, widths))
-    body = ["  ".join(c.ljust(w) for c, w in zip(row, widths)) for row in cells]
+    header = "  ".join(k.ljust(w) for k, w in zip(keys, widths)).rstrip()
+    body = ["  ".join(c.ljust(w) for c, w in zip(row, widths)).rstrip() for row in cells]
     return [header, *body]
