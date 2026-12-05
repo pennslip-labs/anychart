@@ -1,6 +1,6 @@
 # Headless Daemon, Bot Setup & API Authentication
 
-`anychart` communicates with Anytype exclusively over the **local HTTP JSON API**. Nothing leaves your machine except optional Chart.js rendering requests to QuickChart (which can also be replaced with local headless Chromium via Playwright for 100% offline execution).
+`anychart` communicates with Anytype exclusively over the **local HTTP JSON API** (`/v2`). Nothing leaves your machine except the chart itself (labels and values), which is sent to QuickChart to be rendered. An offline renderer is planned after the MVP.
 
 ---
 
@@ -12,6 +12,8 @@ Anytype exposes two separate local HTTP port ranges so the GUI app and headless 
 | :--- | :--- | :--- | :--- |
 | **Anytype Desktop App** | `http://127.0.0.1:31009` | `31007–31009` | Interactive desktop testing while the GUI app is open. |
 | **Anytype CLI (`anytype serve`)** | `http://127.0.0.1:31012` | `31010–31012` | Background automation, cron jobs, and dedicated bot accounts. |
+
+> **A key works only on the app it was made for.** A key created for the anytype-cli bot gets **HTTP 401** from the desktop app on 31009, and a desktop key is rejected on 31012. If `anychart doctor` reports a 401, check `ANYTYPE_API_BASE_URL` before suspecting the key.
 
 ---
 
@@ -73,41 +75,43 @@ sequenceDiagram
 
 ---
 
-## 3. Critical `anytype-client` Authentication Notes
+## 3. Configuring anychart
 
-When using `charlesneimog/anytype-client` (`from anytype import Anytype`), two implementation details must be handled explicitly:
+anychart reads its settings from environment variables. They are the same names the [clair-anybot](https://github.com/pennslip-labs/clair-anybot) plugin exports, so inside a Claude Code session with that plugin, anychart needs no extra setup.
 
-### A. Unscoped `/v1` Keys vs. Space-Scoped `/v2` Keys
-Calling `client.auth()` without arguments triggers an interactive 4-digit pairing prompt that issues a **space-scoped key** (`"PythonClient"`). Anytype's `/v1/spaces` endpoints reject space-scoped keys with:
-> `ResponseHasError: key "PythonClient" carries a space grant ... which /v1 cannot honor`
+| Variable | Meaning | Default |
+| :--- | :--- | :--- |
+| `ANYTYPE_API_KEY` | The API key. Never printed or logged. | required |
+| `ANYTYPE_API_BASE_URL` | The API address. `ANYTYPE_API_URL` is accepted as an older alias. | `http://127.0.0.1:31009` |
+| `ANYTYPE_API_VERSION` | Sent as the `Anytype-Version` header. | `2025-11-08` |
+| `ANYTYPE_WRITE_SPACE_ID` | The **only** space anychart may write to. | unset |
+| `ANYCHART_RECORD_DIR` | Save every API response here (without the key), for test fixtures. | unset |
 
-Always use an **unscoped key** generated with `--all-spaces --read-write` and bypass interactive `client.auth()`.
+For the bot setup above:
 
-### B. Satisfying the `@auth_required` Decorator
-`anytype-client` wraps API methods in an `@auth_required` decorator (`anytype/utils.py`) that checks internal token attributes on both `client` and `client._apiEndpoints`. Simply injecting an `Authorization` header is insufficient.
-
-Use the following initialization pattern across `anychart`:
-
-```python
-import os
-from anytype import Anytype
-
-API_URL = os.getenv("ANYTYPE_API_URL", "http://127.0.0.1:31012")
-API_KEY = os.environ["ANYTYPE_API_KEY"]
-
-client = Anytype()
-client.api_url = API_URL
-client.token = API_KEY
-
-if hasattr(client, "_apiEndpoints"):
-    client._apiEndpoints.api_url = API_URL
-    client._apiEndpoints.token = API_KEY
-    if hasattr(client._apiEndpoints, "_headers"):
-        client._apiEndpoints._headers["Authorization"] = f"Bearer {API_KEY}"
-
-if hasattr(client, "_headers"):
-    client._headers["Authorization"] = f"Bearer {API_KEY}"
+```bash
+export ANYTYPE_API_KEY="anytype_..."                 # from step 3; better kept in a secrets manager than in a shell file
+export ANYTYPE_API_BASE_URL="http://127.0.0.1:31012"
+export ANYTYPE_WRITE_SPACE_ID="<space id from: anytype space list>"
+anychart doctor --format table
 ```
+
+Every request carries two headers, nothing more:
+
+```http
+Authorization: Bearer <ANYTYPE_API_KEY>
+Anytype-Version: 2025-11-08
+```
+
+### The write space
+
+Every request that changes something (uploads, page updates) is checked before it is sent:
+
+* If `ANYTYPE_WRITE_SPACE_ID` is set, writes may go **only** to that space. Anything else stops with exit code 4.
+* If it is not set, writes are allowed only when the key can see exactly one space, and go to that space.
+* Reads are allowed in every space the key can see.
+
+The bot can read every space it has joined, so set the write space whenever it has joined more than one.
 
 ---
 
@@ -121,4 +125,8 @@ anytype://object/<OBJECT_ID>?spaceId=<SPACE_ID>
 * **`PAGE_ID` / `QUERY_ID`:** The `bafyrei...` string immediately following `anytype://object/` and before `?`.
 * **`SPACE_ID`:** The `bafyrei...` string following `spaceId=`.
 
-> **Tip:** Never pass the full `anytype://` or `https://object.any.coop/` URL into `space.get_object()`—pass **only** the extracted `bafyrei...` ID string.
+> **Tip:** Never pass the full `anytype://` or `https://object.any.coop/` URL to anychart (`--page`, `--block`, `--space`). Pass **only** the extracted ID string.
+
+### Space ids have two spellings
+
+The `/v2` API returns a space's **compact** id by default: the last six characters of the first half of its full id (for example `lr5sfu` for `bafyrei...lr5sfu.17lnep2udt5yl`). It accepts either spelling on every route, and so does anychart: `ANYTYPE_WRITE_SPACE_ID` can be either, and the write-space check treats the two spellings as the same space.
