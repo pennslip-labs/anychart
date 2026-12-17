@@ -12,6 +12,7 @@ import json
 import re
 import urllib.parse
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Callable
 
 import pytest
@@ -75,6 +76,23 @@ class FakeAnytype:
             body = answer if isinstance(answer, bytes) else json.dumps(answer).encode()
             return HttpResponse(route.status, dict(route.headers), body)
         return HttpResponse(404, {}, json.dumps({"status": 404, "code": "not_found", "message": f"no fake route for {request.method} {path}", "issues": []}).encode())
+
+    def replay(self, folder: "Path") -> "FakeAnytype":
+        """Answer from responses saved with ``ANYCHART_RECORD_DIR``, oldest first.
+
+        Each saved file becomes a route for its exact method and path; a path
+        recorded more than once answers with each saved body in turn, then keeps
+        the last one.
+        """
+        by_route: dict[tuple[str, str], list[dict]] = {}
+        for file in sorted(Path(folder).glob("*.json")):
+            saved = json.loads(file.read_text())
+            by_route.setdefault((saved["method"], saved["path"]), []).append(saved)
+        for (method, path), saves in by_route.items():
+            for index, saved in enumerate(saves):
+                last = index == len(saves) - 1
+                self.on(method, re.escape(path), saved["body"], status=saved["status"], times=None if last else 1)
+        return self
 
     # helpers for assertions
     def calls(self, method: str | None = None, contains: str = "") -> list[HttpRequest]:

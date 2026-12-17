@@ -9,6 +9,15 @@ Phase 0 commands:
 ``anychart demo [--out PATH] [--push --page ID [--space ID] [--block ID]]``
     Render the sample chart and optionally put it on a page.
 
+Phase 1 commands (extraction):
+
+``anychart spaces`` / ``anychart types [--space ID]``
+    List the spaces the key can see, and a space's types.
+``anychart props --type KEY [--space ID] [--sample N]``
+    A type's properties: format, how often each is filled, sample values.
+``anychart extract (--type KEY | --list ID [--view ID]) [--props A,B] [--limit N]``
+    Objects as flat rows (``anychart.rows/1``); ``--format csv`` for a spreadsheet.
+
 See ``docs/CLI.md`` for the output envelopes and exit codes.
 """
 
@@ -25,6 +34,7 @@ from anychart import __version__
 from anychart.client import Client
 from anychart.config import ENV_WRITE_SPACE, Settings, same_space
 from anychart.errors import AnychartError, ConfigError
+from anychart.extract import Source, describe_props, extract, resolve_type
 from anychart.http import Transport
 from anychart.output import FORMATS, emit, emit_error, envelope, info
 from anychart.push import push_image
@@ -97,10 +107,142 @@ def build_parser() -> argparse.ArgumentParser:
         help="id of the image block to update (default: the page's first image block, "
         "or a new one if it has none)",
     )
+
+    commands.add_parser(
+        "spaces",
+        parents=[common],
+        help="list the spaces this key can see",
+        description="List the spaces this key can see, marking the write space.",
+    )
+
+    types = commands.add_parser(
+        "types",
+        parents=[common],
+        help="list a space's object types",
+        description="List the object types of a space, with the keys other commands take.",
+    )
+    _space_option(types)
+
+    props = commands.add_parser(
+        "props",
+        parents=[common],
+        help="list a type's properties, how often each is filled, and sample values",
+        description=(
+            "List the properties of a type: key, name and format, whether the type declares "
+            "it, how often it is filled in a sample of objects, and up to five sample values."
+        ),
+    )
+    props.add_argument("--type", required=True, help="type key or name (see `anychart types`)")
+    props.add_argument(
+        "--sample", type=_positive_int, default=200, help="objects to sample (default: 200)"
+    )
+    _space_option(props)
+    _out_option(props)
+
+    ext = commands.add_parser(
+        "extract",
+        parents=[common],
+        help="read objects as flat rows (anychart.rows/1)",
+        description=(
+            "Read the objects of a type, or the rows of a query or collection, as flat rows. "
+            "Each property value becomes a plain value by its format; values that do not fit "
+            "their format become null and are counted in meta.skipped."
+        ),
+    )
+    source = ext.add_mutually_exclusive_group(required=True)
+    source.add_argument("--type", help="every object of this type (key or name)")
+    source.add_argument("--list", metavar="ID", help="the rows of this query (set) or collection")
+    ext.add_argument("--view", help="with --list: a stored view id, whose filters and sorts apply")
+    ext.add_argument(
+        "--props",
+        help="comma-separated property keys or names to include (default: the type's "
+        "properties, or every property the rows have)",
+    )
+    ext.add_argument("--limit", type=_positive_int, help="at most this many rows")
+    ext.add_argument(
+        "--no-resolve",
+        action="store_true",
+        help="don't look up the names of objects that relation properties point to",
+    )
+    _space_option(ext)
+    _out_option(ext)
     return parser
 
 
+def _space_option(sub: argparse.ArgumentParser) -> None:
+    sub.add_argument("--space", help=f"space id to read (default: {ENV_WRITE_SPACE})")
+
+
+def _out_option(sub: argparse.ArgumentParser) -> None:
+    sub.add_argument(
+        "--out",
+        metavar="PATH",
+        help="save the output to this file, or into this folder with a name from the source "
+        "(such as task.csv), instead of printing it; relative paths start from the current folder",
+    )
+
+
+def _positive_int(text: str) -> int:
+    try:
+        value = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not a whole number: {text!r}") from None
+    if value < 1:
+        raise argparse.ArgumentTypeError("must be 1 or more")
+    return value
+
+
 # ---------------------------------------------------------------- commands
+
+
+def run_spaces(client: Client) -> dict[str, Any]:
+    configured = client.settings.write_space_id
+    spaces = client.list_spaces()
+
+    def is_write_space(space_id: str) -> bool:
+        if configured:
+            return same_space(space_id, configured)
+        return len(spaces) == 1  # writes go to the key's only space
+
+    rows = [
+        {"id": s.get("id"), "name": s.get("name"), "write_space": is_write_space(s.get("id") or "")}
+        for s in spaces
+    ]
+    return envelope("spaces", spaces=rows)
+
+
+def run_types(args: argparse.Namespace, client: Client) -> dict[str, Any]:
+    space_id = args.space or client.write_space()
+    types = [{"key": t.get("key"), "name": t.get("name")} for t in client.list_types(space_id)]
+    return envelope("types", space=space_id, types=types)
+
+
+def run_props(args: argparse.Namespace, client: Client) -> dict[str, Any]:
+    space_id = args.space or client.write_space()
+    type_row = resolve_type(client, space_id, args.type)
+    return describe_props(client, space_id, type_row, sample=args.sample)
+
+
+def run_extract(args: argparse.Namespace, client: Client, stderr: TextIO | None) -> dict[str, Any]:
+    if args.view and not args.list:
+        raise ConfigError("--view only applies with --list.")
+    space_id = args.space or client.write_space()
+    if args.type:
+        type_row = resolve_type(client, space_id, args.type)
+        source = Source("type", space_id, key=type_row.get("key"), name=type_row.get("name"))
+    else:
+        source = Source("list", space_id, id=args.list, view=args.view)
+    props = [p.strip() for p in (args.props or "").split(",") if p.strip()] or None
+    result = extract(client, source, props=props, limit=args.limit, resolve=not args.no_resolve)
+    meta = result["meta"]
+    info(f"Read {meta['count']} row(s) from {source.kind} {source.key or source.id}.", stderr)
+    if meta["truncated"]:
+        info(f"  stopped at --limit {meta['limit']}; there are more", stderr)
+    if meta["skipped"]:
+        info(f"  {meta['skipped']} value(s) did not fit their property's format (see meta.skipped_values)", stderr)
+    for warning in meta["warnings"]:
+        info(f"  warning: {warning}", stderr)
+    return result
 
 
 def run_doctor(client: Client) -> tuple[dict[str, Any], AnychartError | None]:
@@ -215,6 +357,34 @@ def run_demo(
     )
 
 
+def emit_result(
+    result: dict[str, Any], args: argparse.Namespace, fmt: str, stdout: TextIO | None, stderr: TextIO | None
+) -> None:
+    """Print the result, or save it with ``--out``."""
+    out = getattr(args, "out", None)
+    if not out or args.command == "demo":
+        emit(result, fmt, stdout)
+        return
+    extension = {"json": "json", "csv": "csv", "table": "txt"}[fmt]
+    path = resolve_output_path(out, f"{_output_stem(result)}.{extension}")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", encoding="utf-8", newline="") as stream:
+        emit(result, fmt, stream)
+    count = len(result.get("rows") or result.get("properties") or [])
+    noun = "row(s)" if "rows" in result else "property(ies)"
+    info(f"Saved {count} {noun} as {fmt} to {path}", stderr)
+
+
+def _output_stem(result: dict[str, Any]) -> str:
+    """A file name for a result: the type key, or the list id's last six characters."""
+    source = result.get("source") or {}
+    if result.get("schema") == "anychart.props/1":
+        return f"{(result.get('type') or {}).get('key') or 'type'}-props"
+    if source.get("kind") == "type":
+        return str(source.get("type") or "rows")
+    return f"{source.get('kind') or 'list'}-{str(source.get('id') or '')[-6:]}"
+
+
 # -------------------------------------------------------------------- main
 
 
@@ -249,6 +419,18 @@ def main(
             return 0
         if args.command == "demo":
             emit(run_demo(args, client, renderer or QuickChartRenderer(), stderr), fmt, stdout)
+            return 0
+        if args.command == "spaces":
+            emit(run_spaces(client), fmt, stdout)
+            return 0
+        if args.command == "types":
+            emit(run_types(args, client), fmt, stdout)
+            return 0
+        if args.command == "props":
+            emit_result(run_props(args, client), args, fmt, stdout, stderr)
+            return 0
+        if args.command == "extract":
+            emit_result(run_extract(args, client, stderr), args, fmt, stdout, stderr)
             return 0
         parser.error(f"unknown command {args.command!r}")
     except AnychartError as error:
