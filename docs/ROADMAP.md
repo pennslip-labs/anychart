@@ -142,10 +142,12 @@ Groundwork added beyond the original list, because Phase 1 and later phases depe
   - Stored values are not type-checked, so `"abc"` can sit in a number property. The normaliser must count such values in `meta.skipped` rather than crash or count them as numbers.
 
 ### Phase 2: Stats (the stats standard)
-- [ ] `anychart stats <source options> --group-by <prop> --agg count|sum|avg|min|max [--value <prop>] [--bucket day|week|month] [--top N] [--sort asc|desc|label] [--fallback "Uncategorized"]`.
-- [ ] Output contract `anychart.stats/1`: `{schema, labels, values, meta: {agg, group_by, value, total_objects, skipped, source}}`.
-- [ ] Each multi-select option counts toward its own group. Rows missing the `--value` property are left out of sums and averages and counted in `meta.skipped`.
-- [ ] Keep the stats code free of API calls, so it can be fully unit-tested. Claude will use this for every count or total instead of counting search results by hand.
+**Status: built.** First live run on 2026-12-17: `anychart stats --type page --group-by created_date` grouped the space's pages by creation day as expected (date bucketing, label sort, source and `fetched_at` carried through).
+
+- [x] `anychart stats <source options> --group-by <prop> --agg count|sum|avg|min|max [--value <prop>] [--bucket day|week|month] [--top N] [--sort asc|desc|label] [--fallback "Uncategorized"]`. Also `--bucket year`, and `--rows FILE|-` to run on saved `extract` output.
+- [x] Output contract `anychart.stats/1`: `{schema, labels, values, meta: {agg, group_by, value, total_objects, skipped, source}}`. Also `groups` (label, value and object count, for table and CSV output) and `meta.dropped_groups` for `--top`.
+- [x] Each multi-select option counts toward its own group. Rows missing the `--value` property are left out of sums and averages and counted in `meta.skipped`.
+- [x] Keep the stats code free of API calls, so it can be fully unit-tested (`src/anychart/stats.py`). Claude will use this for every count or total instead of counting search results by hand.
 
 ### Phase 3: Render and push
 - [ ] `anychart chart <stats options> --type bar|line|pie|doughnut --title ... [--out chart.png]`: builds a Chart.js config from `anychart.stats/1` output, with the default palette and high-DPI output.

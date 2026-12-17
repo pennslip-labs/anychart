@@ -5,14 +5,14 @@ anychart [--format json|table|csv] [--base-url URL] <command> [options]
 anychart --version
 ```
 
-Settings come from environment variables (see the [setup guide](bot_api_setup_guide.md#3-configuring-anychart)). This page lists the commands available now (Phases 0 and 1). The commands planned for later phases are listed in [`ROADMAP.md`](ROADMAP.md).
+Settings come from environment variables (see the [setup guide](bot_api_setup_guide.md#3-configuring-anychart)). This page lists the commands available now (Phases 0 to 2). The commands planned for later phases are listed in [`ROADMAP.md`](ROADMAP.md).
 
 ## Conventions
 
 * **stdout** gets exactly one JSON document per run, starting with a `schema` field such as `"anychart.doctor/1"`. The number after the slash only changes when the shape changes incompatibly.
 * **stderr** gets progress messages, warnings and readable errors. It is not meant to be parsed.
 * **`--format table`** prints a plain-text view of the same result instead of JSON.
-* **`--format csv`** prints the result's main list as CSV: the rows for `extract`, the properties for `props`, and so on. Lists in a cell are joined with `; `, and a linked object is written as its name. Errors print nothing on stdout in this format; read stderr and the exit code.
+* **`--format csv`** prints the result's main list as CSV: the rows for `extract`, the properties for `props`, the groups for `stats`, and so on. Lists in a cell are joined with `; `, and a linked object is written as its name. Errors print nothing on stdout in this format; read stderr and the exit code.
 * **`--base-url`** overrides `ANYTYPE_API_BASE_URL` for one run.
 * Global options can go before or after the command name.
 
@@ -294,3 +294,72 @@ Missing values are `null`. Anytype stores values without checking them, so a val
 | `meta.warnings` | Anytype's warnings (such as which of a query's views was applied) and anychart's own. They are also printed to stderr. |
 
 For a spreadsheet: `anychart extract --type task --format csv --out ~/exports/`, which saves `~/exports/task.csv`. Without `--out`, the output goes to the terminal, so `> tasks.csv` also works.
+
+## Stats
+
+### `anychart stats`
+
+Groups objects by one property and counts them, or sums, averages, or takes the minimum or maximum of a number property in each group: the `anychart.stats/1` standard that the later `chart` command draws. The grouping and arithmetic make no API calls, so they are fully covered by unit tests.
+
+```bash
+anychart stats (--type KEY | --list ID [--view ID] | --rows FILE) --group-by PROP
+               [--agg count|sum|avg|min|max] [--value PROP] [--bucket day|week|month|year]
+               [--top N] [--sort desc|asc|label] [--fallback LABEL] [--limit N] [--space ID] [--out PATH]
+```
+
+| Option | Meaning |
+| :--- | :--- |
+| `--type`, `--list`, `--view` | Read from Anytype, as for `extract`. Only the `--group-by` and `--value` properties are requested. |
+| `--rows FILE` | Read saved `anychart.rows/1` output instead (`-` reads stdin), with no API calls: `anychart extract --type task > task.json`, then `anychart stats --rows task.json ...`. |
+| `--group-by PROP` | The property to group by, by key or name. `type` and `name` also work. |
+| `--agg` | `count` (default) counts objects. `sum`, `avg`, `min` and `max` need `--value`. |
+| `--value PROP` | The number property to aggregate. Objects where it is empty are left out of the aggregate and counted in `meta.skipped`. |
+| `--bucket` | Group a date property by `day` (the default for dates), ISO `week` (`2026-W51`), `month` (`2026-12`) or `year`. Dates are bucketed by their UTC day. Refused for other formats. |
+| `--top N` | Keep only the N largest groups. `meta.dropped_groups` and `meta.dropped_objects` say what was left out. |
+| `--sort` | `desc` (largest first) or `asc` by value, or `label` (dates in date order, numbers in number order). Default: `label` for dates, otherwise `desc`. Ties are ordered by label. |
+| `--fallback LABEL` | The group for empty values (default `Uncategorized`). It sorts last among equal values and in label order. |
+| `--limit N` | Read at most N objects. The stats then cover only part of the source, and a warning says so. |
+| `--out PATH` | As for `extract`; the file is named like `task-by-status.json`. |
+
+How values are grouped:
+
+* `select` and text values group by their text; `checkbox` as `Yes` and `No`; numbers by their value.
+* `multi_select` and `objects` (linked objects, by name) add the object to **each** of its groups, so group counts can add up to more than `meta.total_objects`. With `sum`, the object's whole value goes to each group. A warning says when this applies.
+* Empty values, empty lists, and values the normaliser rejected go into the fallback group.
+
+```json
+{
+  "schema": "anychart.stats/1",
+  "labels": ["Open", "Done", "Uncategorized"],
+  "values": [2, 1, 1],
+  "groups": [
+    { "label": "Open", "value": 2, "objects": 2 },
+    { "label": "Done", "value": 1, "objects": 1 },
+    { "label": "Uncategorized", "value": 1, "objects": 1 }
+  ],
+  "meta": {
+    "agg": "count",
+    "group_by": { "key": "status", "name": "Status", "format": "select" },
+    "value": null,
+    "bucket": null,
+    "sort": "desc",
+    "top": null,
+    "fallback": "Uncategorized",
+    "total_objects": 4,
+    "skipped": 0,
+    "skipped_ids": [],
+    "dropped_groups": 0,
+    "dropped_objects": 0,
+    "source": { "kind": "type", "space": "lr5sfu", "type": "task", "name": "Task" },
+    "fetched_at": "2026-12-16T20:49:21Z",
+    "warnings": []
+  }
+}
+```
+
+| Field | Meaning |
+| :--- | :--- |
+| `labels`, `values` | Parallel lists, in order, ready for a chart. Counts are whole numbers; other aggregates are rounded to 6 decimal places. |
+| `groups` | The same with each group's object count; this is what `--format table` and `--format csv` show. |
+| `meta.skipped_ids` | The first 100 objects left out because `--value` was empty. |
+| `meta.source`, `meta.fetched_at` | Copied from the rows, so a chart can say where its numbers came from. |
