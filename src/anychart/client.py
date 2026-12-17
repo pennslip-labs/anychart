@@ -177,19 +177,13 @@ class Client:
         self, path: str, *, page_size: int = 100, max_items: int | None = None, **params: Any
     ) -> Iterator[Any]:
         """Yield every item of a list endpoint, following ``offset``/``has_more``."""
-        offset = 0
         yielded = 0
-        while True:
-            page = self.get(path, offset=offset, limit=page_size, **params).data or {}
-            items = page.get("data") or []
-            for item in items:
+        for page in self.list_pages(path, page_size=page_size, **params):
+            for item in page.get("data") or []:
                 if max_items is not None and yielded >= max_items:
                     return
                 yield item
                 yielded += 1
-            if not page.get("has_more") or not items:
-                return
-            offset += len(items)
 
     # -------------------------------------------------------------- routes
 
@@ -198,6 +192,45 @@ class Client:
 
     def list_spaces(self) -> list[dict[str, Any]]:
         return list(self.paginate(f"{API_PREFIX}/spaces"))
+
+    def list_types(self, space_id: str) -> list[dict[str, Any]]:
+        return list(self.paginate(f"{API_PREFIX}/spaces/{_seg(space_id)}/types"))
+
+    def get_type(self, space_id: str, type_key: str) -> dict[str, Any]:
+        """The type's ``object_type`` document (its ``type_settings`` hold the property definitions)."""
+        data = self.get(f"{API_PREFIX}/spaces/{_seg(space_id)}/types/{_seg(type_key)}").data
+        return data if isinstance(data, dict) else {}
+
+    def list_properties(self, space_id: str) -> list[dict[str, Any]]:
+        return list(self.paginate(f"{API_PREFIX}/spaces/{_seg(space_id)}/properties"))
+
+    def search_pages(
+        self, space_id: str, body: dict[str, Any], *, page_size: int = 100
+    ) -> Iterator[dict[str, Any]]:
+        """Yield each page of ``POST /search`` (a read). Pagination stays in the query string."""
+        offset = 0
+        while True:
+            page = self.post(
+                f"{API_PREFIX}/spaces/{_seg(space_id)}/search", body, offset=offset, limit=page_size
+            ).data or {}
+            yield page
+            items = page.get("data") or []
+            if not page.get("has_more") or not items:
+                return
+            offset += len(items)
+
+    def list_pages(
+        self, path: str, *, page_size: int = 100, **params: Any
+    ) -> Iterator[dict[str, Any]]:
+        """Yield each page of a ``GET`` list, warnings included (``paginate`` yields only items)."""
+        offset = 0
+        while True:
+            page = self.get(path, offset=offset, limit=page_size, **params).data or {}
+            yield page
+            items = page.get("data") or []
+            if not page.get("has_more") or not items:
+                return
+            offset += len(items)
 
     def get_object(self, space_id: str, object_id: str, **params: Any) -> ApiResponse:
         return self.get(f"{API_PREFIX}/spaces/{_seg(space_id)}/objects/{_seg(object_id)}", **params)

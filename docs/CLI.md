@@ -1,17 +1,18 @@
 # Command Line Reference
 
 ```text
-anychart [--format json|table] [--base-url URL] <command> [options]
+anychart [--format json|table|csv] [--base-url URL] <command> [options]
 anychart --version
 ```
 
-Settings come from environment variables (see the [setup guide](bot_api_setup_guide.md#3-configuring-anychart)). This page lists the commands available now (Phase 0). The commands planned for later phases are listed in [`ROADMAP.md`](ROADMAP.md).
+Settings come from environment variables (see the [setup guide](bot_api_setup_guide.md#3-configuring-anychart)). This page lists the commands available now (Phases 0 and 1). The commands planned for later phases are listed in [`ROADMAP.md`](ROADMAP.md).
 
 ## Conventions
 
 * **stdout** gets exactly one JSON document per run, starting with a `schema` field such as `"anychart.doctor/1"`. The number after the slash only changes when the shape changes incompatibly.
 * **stderr** gets progress messages, warnings and readable errors. It is not meant to be parsed.
 * **`--format table`** prints a plain-text view of the same result instead of JSON.
+* **`--format csv`** prints the result's main list as CSV: the rows for `extract`, the properties for `props`, and so on. Lists in a cell are joined with `; `, and a linked object is written as its name. Errors print nothing on stdout in this format; read stderr and the exit code.
 * **`--base-url`** overrides `ANYTYPE_API_BASE_URL` for one run.
 * Global options can go before or after the command name.
 
@@ -148,3 +149,148 @@ Pushing goes through these steps:
 | `push` | `null` without `--push`. |
 | `push.action` | `"replaced"` (an existing block was updated) or `"inserted"` (a new block was added). |
 | `push.warnings` | Anything Anytype reported while accepting the change. These are also printed to stderr. |
+
+---
+
+## Reading commands
+
+These only read. `--space ID` picks the space to read; the default is the write space (or the key's only space). Reading from another space is allowed, because the write-space guard only limits writes.
+
+The type's own properties are the only keys a type search accepts, so `props` and `extract --type` ask for those. If Anytype still refuses some requested properties as unknown, anychart leaves them out, retries once, and says so in the warnings.
+
+### `anychart spaces`
+
+```bash
+anychart spaces
+```
+
+```json
+{
+  "schema": "anychart.spaces/1",
+  "spaces": [
+    { "id": "lr5sfu", "name": "claude testing grounds", "write_space": true },
+    { "id": "2gj6ou", "name": "pennslip-labs", "write_space": false }
+  ]
+}
+```
+
+### `anychart types`
+
+```bash
+anychart types [--space ID]
+```
+
+```json
+{
+  "schema": "anychart.types/1",
+  "space": "lr5sfu",
+  "types": [{ "key": "task", "name": "Task" }, { "key": "page", "name": "Page" }]
+}
+```
+
+The `key` is what `--type` takes elsewhere. A type's name also works, ignoring case, when only one type has that name.
+
+### `anychart props`
+
+Shows what a type's objects actually hold, so you can choose what to chart.
+
+```bash
+anychart props --type KEY [--sample N] [--space ID] [--out PATH]
+```
+
+| Option | Meaning |
+| :--- | :--- |
+| `--type KEY` | The type, by key or name. |
+| `--sample N` | How many of its objects to look at. Default: 200. |
+| `--out PATH` | Save the output instead of printing it (see `extract`). In a folder, the file is named `<type>-props.<ext>`. |
+
+```json
+{
+  "schema": "anychart.props/1",
+  "space": "lr5sfu",
+  "type": { "key": "task", "name": "Task" },
+  "sampled": 3,
+  "truncated": false,
+  "properties": [
+    {
+      "key": "status", "name": "Status", "format": "select",
+      "declared": true, "filled": 2, "fill_rate": 0.667, "skipped": 0,
+      "samples": ["Done", "Open"]
+    }
+  ],
+  "warnings": []
+}
+```
+
+| Field | Meaning |
+| :--- | :--- |
+| `declared` | The type lists this property. Undeclared properties appear when the sampled objects have values for them. |
+| `filled` / `fill_rate` | How many sampled objects have a usable value, and the share of the sample. |
+| `skipped` | Values present but unusable for the format, such as `"abc"` in a number. |
+| `samples` | Up to five distinct values, after normalising. Linked objects show their name, or their id. |
+
+### `anychart extract`
+
+Reads objects as flat rows: the `anychart.rows/1` standard that the later `stats` and `chart` commands build on.
+
+```bash
+anychart extract (--type KEY | --list ID [--view ID]) [--props A,B] [--limit N] [--no-resolve] [--space ID] [--out PATH]
+```
+
+| Option | Meaning |
+| :--- | :--- |
+| `--type KEY` | Every object of this type (key or name). |
+| `--list ID` | The rows of a query (set) or collection. anychart tries the query route first, then the collection route. |
+| `--view ID` | With `--list`: a stored view, whose filters and sorts apply. Without it, a query uses its first view and a collection returns all its members. |
+| `--props A,B` | The columns, by key or name, in this order. Default: the properties the type declares; for `--list`, every property the rows have. Either way, bookkeeping properties (`backlinks`, `links`, `mentions`, `creator`, `last_modified_by`, `last_opened_date`, `added_date`, …) are left out unless named here. |
+| `--limit N` | At most N rows. `meta.truncated` says whether more were left. |
+| `--out PATH` | Save the output to a file instead of printing it. Give a file (`tasks.csv`) or a folder (`exports/`), where the file is named after the type (`task.csv`) or the list (`query-<last 6 of id>.csv`). The extension follows `--format`: `.json`, `.csv` or `.txt`. Relative paths start from the current folder, missing folders are created, and the full path is printed to stderr. |
+| `--no-resolve` | Don't look up the names of linked objects (saves one request per linked object; at most 200 are looked up). |
+
+Each value becomes a flat value by its property's format:
+
+| Format | Becomes |
+| :--- | :--- |
+| `select` | The option name |
+| `multi_select` | A list of option names |
+| `date` | An ISO 8601 string in UTC (`"2026-12-01T00:00:00Z"`), or `"2026-12-01"` for a date-only value |
+| `number` | A number (numeric text such as `"42"` is accepted) |
+| `checkbox` | `true` or `false` |
+| `objects`, `files` | A list of `{ "id", "name" }` |
+| `text`, `url`, `email`, `phone` | A string |
+
+Missing values are `null`. Anytype stores values without checking them, so a value that doesn't fit its format (`"abc"` in a number, `"tomorrow"` in a date) also becomes `null`, and is counted in `meta.skipped` and listed in `meta.skipped_values` (the first 100).
+
+```json
+{
+  "schema": "anychart.rows/1",
+  "source": { "kind": "type", "space": "lr5sfu", "type": "task", "name": "Task" },
+  "fetched_at": "2026-12-16T20:49:21Z",
+  "columns": [
+    { "key": "status", "name": "Status", "format": "select" },
+    { "key": "assignee", "name": "Assignee", "format": "objects" }
+  ],
+  "rows": [
+    { "id": "bafyrei...", "name": "Write docs", "type": "task", "status": "Done", "assignee": [{ "id": "bafyrei...", "name": "Sam" }] }
+  ],
+  "meta": {
+    "count": 1,
+    "limit": null,
+    "truncated": false,
+    "skipped": 0,
+    "skipped_values": [],
+    "unnamed_references": 0,
+    "fallback": null,
+    "warnings": []
+  }
+}
+```
+
+| Field | Meaning |
+| :--- | :--- |
+| `source.kind` | `type`, `query` or `collection`. For a list, `source.id` and `source.view` replace `source.type`. |
+| `meta.unnamed_references` | Linked objects whose name could not be found (`null` with `--no-resolve`). |
+| `meta.fallback` | `"get-object"` when the list came back without values and each object was read on its own (seen in the clair-anybot probe, H3). |
+| `meta.warnings` | Anytype's warnings (such as which of a query's views was applied) and anychart's own. They are also printed to stderr. |
+
+For a spreadsheet: `anychart extract --type task --format csv --out ~/exports/`, which saves `~/exports/task.csv`. Without `--out`, the output goes to the terminal, so `> tasks.csv` also works.

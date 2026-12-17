@@ -83,7 +83,7 @@ The JSON file is the **canonical format**. A Chart Recipe object is read by conv
 ## Phases
 
 ### Phase 0: Foundation
-**Status: done**, apart from one check against a live Anytype (see the last item).
+**Status: done.**
 
 - [x] Add `pyproject.toml`. Define the `src/anychart/` package and an `anychart` command entry point (also `python -m anychart`). No required dependencies.
 - [x] Split `src/chart_push.py` into modules:
@@ -105,7 +105,7 @@ The JSON file is the **canonical format**. A Chart Recipe object is read by conv
 - [x] Add a GitHub Actions workflow: `pytest` on Python 3.10–3.14, and a check that a plain install pulls in no other packages.
 - [x] Reconcile the docs (see [Documentation changes](#documentation-changes)), and add `docs/CLI.md` and `CHANGELOG.md`.
 - [x] *(clair-anybot repo)* Commit the plugin source (v0.5.1). It's on that repo's `import-synced-plugin` branch, with the probe notes and test runs, **but is not merged into `main` yet**.
-- [ ] **Run `anychart doctor` and `anychart demo --push` once against a live Anytype**, using the bot on 31012 and a page in the write space. CI and the tests use a fake API, so this is the one check they can't cover.
+- [x] **Run `anychart doctor` and `anychart demo --push` once against a live Anytype**, using the bot on 31012 and a page in the write space. Done on 2026-12-16: the chart appeared on the page.
 
 Groundwork added beyond the original list, because Phase 1 and later phases depend on it:
 
@@ -116,10 +116,12 @@ Groundwork added beyond the original list, because Phase 1 and later phases depe
 - **Commands:** `anychart doctor` (connection and grant check) and `anychart demo` (the old push script, now built on the new modules).
 
 ### Phase 1: Extraction (the data standard)
-- [ ] `anychart spaces`, `anychart types`.
-- [ ] `anychart props --type <key>`: lists each property with its key, name, format, how often it is filled, and sample values.
-- [ ] `anychart extract (--type <key> | --list <query/collection id> [--view <id>]) [--limit N]`. Add `csv` to the global `--format` option (`json|table|csv`), rather than giving `extract` its own `--format`.
-- [ ] Normaliser: turn every property format into a flat value.
+**Status: built.** First live run on 2026-12-16 found that a type search refuses property keys the type doesn't have; fixed. Recording real responses for the tests is optional and deferred (see below).
+
+- [x] `anychart spaces`, `anychart types`.
+- [x] `anychart props --type <key>`: lists each property with its key, name, format, how often it is filled, and sample values.
+- [x] `anychart extract (--type <key> | --list <query/collection id> [--view <id>]) [--limit N]`. Add `csv` to the global `--format` option (`json|table|csv`), rather than giving `extract` its own `--format`.
+- [x] Normaliser: turn every property format into a flat value.
 
   | Format | Becomes |
   |---|---|
@@ -132,9 +134,9 @@ Groundwork added beyond the original list, because Phase 1 and later phases depe
   | text, url, email | a string |
 
   Missing values become `null`.
-- [ ] Output contract `anychart.rows/1`: `{schema, source, fetched_at, columns: [{key, name, format}], rows: [{id, name, type, ...props}]}`.
-- [ ] Record real API responses once (`ANYCHART_RECORD_DIR`) from the write space, and replay them in tests through `FakeAnytype`.
-- [ ] Account for what the clair-anybot probe round found (`notes/2026-11-25-probe-round.md` there):
+- [x] Output contract `anychart.rows/1`: `{schema, source, fetched_at, columns: [{key, name, format}], rows: [{id, name, type, ...props}]}`.
+- *Optional, deferred:* record real API responses (`ANYCHART_RECORD_DIR`) and replay them in tests through `FakeAnytype`. Recordings are only for development and testing: they make the tests answer with real response shapes. They'll be worth recording once later phases have put richer data in the write space (selects, dates, numbers, linked objects).
+- [x] Account for what the clair-anybot probe round found (`notes/2026-11-25-probe-round.md` there):
   - Request properties with `fields=a,b`. `client.encode_params` already does this. The `fields[]=` form is silently ignored.
   - If list rows still come back without values, fall back to `GET` on each object.
   - Stored values are not type-checked, so `"abc"` can sit in a number property. The normaliser must count such values in `meta.skipped` rather than crash or count them as numbers.

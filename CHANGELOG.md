@@ -2,7 +2,22 @@
 
 All notable changes to anychart. Versions follow [semantic versioning](https://semver.org). Output schemas (`anychart.<name>/N`) and exit codes are versioned separately and only change incompatibly with a new schema number.
 
-## [Unreleased] — Phase 0: Foundation
+## [Unreleased] — Phase 1: Extraction
+
+### Added
+- `anychart spaces` and `anychart types` (`anychart.spaces/1`, `anychart.types/1`).
+- `anychart props --type`: a type's properties with format, fill rate, skipped values and samples (`anychart.props/1`).
+- `anychart extract (--type | --list [--view])`: objects as flat rows (`anychart.rows/1`), with `--props`, `--limit` and `--no-resolve`. Lists try the query route, then the collection route.
+- The normaliser: one flat value per property format. Values that don't fit their format become `null` and are counted in `meta.skipped`.
+- Falls back to reading each object when a list answers without values (the probe's H3).
+- When Anytype refuses requested properties as unknown keys, they are left out and the read is retried once, with a warning.
+- `--format csv`, for every command, and `--out PATH` on `props` and `extract` to save to a file or folder.
+- `FakeAnytype.replay()` in the tests, to answer from responses saved with `ANYCHART_RECORD_DIR`.
+
+### Changed
+- `--format table` shows lists and linked objects as plain text instead of JSON.
+
+## Phase 0: Foundation
 
 ### Added
 - Installable package (`pip install -e .`) with **no required dependencies**, and an `anychart` command (also `python -m anychart`).
