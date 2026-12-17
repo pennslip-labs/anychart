@@ -18,12 +18,18 @@ Phase 1 commands (extraction):
 ``anychart extract (--type KEY | --list ID [--view ID]) [--props A,B] [--limit N]``
     Objects as flat rows (``anychart.rows/1``); ``--format csv`` for a spreadsheet.
 
+Phase 2 commands (stats):
+
+``anychart stats (--type KEY | --list ID [--view ID] | --rows FILE) --group-by PROP [--agg ...]``
+    Group rows and count or aggregate them (``anychart.stats/1``).
+
 See ``docs/CLI.md`` for the output envelopes and exit codes.
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import sys
 from collections.abc import Mapping
@@ -39,6 +45,7 @@ from anychart.http import Transport
 from anychart.output import FORMATS, emit, emit_error, envelope, info
 from anychart.push import push_image
 from anychart.render import QuickChartRenderer, Renderer, sample_chart_config
+from anychart.stats import AGGREGATES, BUCKETS, DEFAULT_FALLBACK, ROW_COLUMNS, SORTS, check_options, compute
 
 DEMO_FILENAME = "anychart-demo.png"
 
@@ -149,10 +156,7 @@ def build_parser() -> argparse.ArgumentParser:
             "their format become null and are counted in meta.skipped."
         ),
     )
-    source = ext.add_mutually_exclusive_group(required=True)
-    source.add_argument("--type", help="every object of this type (key or name)")
-    source.add_argument("--list", metavar="ID", help="the rows of this query (set) or collection")
-    ext.add_argument("--view", help="with --list: a stored view id, whose filters and sorts apply")
+    _source_options(ext)
     ext.add_argument(
         "--props",
         help="comma-separated property keys or names to include (default: the type's "
@@ -166,7 +170,47 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _space_option(ext)
     _out_option(ext)
+
+    stats = commands.add_parser(
+        "stats",
+        parents=[common],
+        help="group objects and count or aggregate them (anychart.stats/1)",
+        description=(
+            "Group objects by a property and count them, or sum, average, or take the minimum "
+            "or maximum of a number property per group. Reads from Anytype like `extract`, or "
+            "from saved anychart.rows/1 output with --rows. Empty values go into the fallback "
+            "group; an object with several values (multi_select, objects) counts in each."
+        ),
+    )
+    _source_options(stats, rows=True)
+    stats.add_argument("--group-by", required=True, metavar="PROP", help="property key or name to group by")
+    stats.add_argument("--agg", choices=AGGREGATES, default="count", help="aggregate (default: count)")
+    stats.add_argument("--value", metavar="PROP", help="the number property for sum, avg, min and max")
+    stats.add_argument("--bucket", choices=BUCKETS, help="group dates by this period (default for dates: day)")
+    stats.add_argument("--top", type=_positive_int, metavar="N", help="keep only the N largest groups")
+    stats.add_argument(
+        "--sort",
+        choices=SORTS,
+        help="order of groups: by value (desc, asc) or by label (default: label for dates, else desc)",
+    )
+    stats.add_argument(
+        "--fallback", default=DEFAULT_FALLBACK, help=f"label for empty values (default: {DEFAULT_FALLBACK})"
+    )
+    stats.add_argument("--limit", type=_positive_int, help="read at most this many objects")
+    _space_option(stats)
+    _out_option(stats)
     return parser
+
+
+def _source_options(sub: argparse.ArgumentParser, *, rows: bool = False) -> None:
+    source = sub.add_mutually_exclusive_group(required=True)
+    source.add_argument("--type", help="every object of this type (key or name)")
+    source.add_argument("--list", metavar="ID", help="the rows of this query (set) or collection")
+    if rows:
+        source.add_argument(
+            "--rows", metavar="FILE", help="saved anychart.rows/1 JSON (from `anychart extract`); - reads stdin"
+        )
+    sub.add_argument("--view", help="with --list: a stored view id, whose filters and sorts apply")
 
 
 def _space_option(sub: argparse.ArgumentParser) -> None:
@@ -223,15 +267,18 @@ def run_props(args: argparse.Namespace, client: Client) -> dict[str, Any]:
     return describe_props(client, space_id, type_row, sample=args.sample)
 
 
-def run_extract(args: argparse.Namespace, client: Client, stderr: TextIO | None) -> dict[str, Any]:
+def _source(args: argparse.Namespace, client: Client) -> Source:
     if args.view and not args.list:
         raise ConfigError("--view only applies with --list.")
     space_id = args.space or client.write_space()
     if args.type:
         type_row = resolve_type(client, space_id, args.type)
-        source = Source("type", space_id, key=type_row.get("key"), name=type_row.get("name"))
-    else:
-        source = Source("list", space_id, id=args.list, view=args.view)
+        return Source("type", space_id, key=type_row.get("key"), name=type_row.get("name"))
+    return Source("list", space_id, id=args.list, view=args.view)
+
+
+def run_extract(args: argparse.Namespace, client: Client, stderr: TextIO | None) -> dict[str, Any]:
+    source = _source(args, client)
     props = [p.strip() for p in (args.props or "").split(",") if p.strip()] or None
     result = extract(client, source, props=props, limit=args.limit, resolve=not args.no_resolve)
     meta = result["meta"]
@@ -243,6 +290,63 @@ def run_extract(args: argparse.Namespace, client: Client, stderr: TextIO | None)
     for warning in meta["warnings"]:
         info(f"  warning: {warning}", stderr)
     return result
+
+
+def run_stats(
+    args: argparse.Namespace, client: Client, stdin: TextIO | None, stderr: TextIO | None
+) -> dict[str, Any]:
+    check_options(agg=args.agg, value=args.value, bucket=args.bucket, sort=args.sort, top=args.top)
+    if args.rows:
+        if args.space or args.limit or args.view:
+            raise ConfigError("--space, --limit and --view don't apply with --rows.")
+        rows_doc = _read_rows(args.rows, stdin)
+    else:
+        source = _source(args, client)
+        # Only read the properties the stats need.
+        wanted = [p for p in (args.group_by, args.value) if p and p not in ROW_COLUMNS]
+        rows_doc = extract(client, source, props=wanted or None, limit=args.limit)
+    result = compute(
+        rows_doc,
+        group_by=args.group_by,
+        agg=args.agg,
+        value=args.value,
+        bucket=args.bucket,
+        top=args.top,
+        sort=args.sort,
+        fallback=args.fallback,
+    )
+    meta = result["meta"]
+    info(
+        f"Grouped {meta['total_objects']} object(s) into {len(result['labels'])} group(s) "
+        f"by {meta['group_by']['key']} ({meta['agg']}).",
+        stderr,
+    )
+    if meta["skipped"]:
+        info(f"  {meta['skipped']} object(s) had no {meta['value']['key']} and were left out", stderr)
+    if meta["dropped_groups"]:
+        info(f"  --top dropped {meta['dropped_groups']} smaller group(s)", stderr)
+    for warning in (rows_doc.get("meta") or {}).get("warnings") or []:
+        info(f"  warning: {warning}", stderr)
+    for warning in meta["warnings"]:
+        info(f"  warning: {warning}", stderr)
+    return result
+
+
+def _read_rows(path: str, stdin: TextIO | None) -> dict[str, Any]:
+    try:
+        if path == "-":
+            text = (stdin or sys.stdin).read()
+        else:
+            text = Path(path).expanduser().read_text(encoding="utf-8")
+    except OSError as error:
+        raise ConfigError(f"Could not read {path}: {error.strerror or error}.") from None
+    try:
+        document = json.loads(text)
+    except json.JSONDecodeError as error:
+        raise ConfigError(f"{path} is not JSON: {error.msg} (line {error.lineno}).") from None
+    if not isinstance(document, dict):
+        raise ConfigError(f"{path} is not an anychart.rows/1 document.")
+    return document
 
 
 def run_doctor(client: Client) -> tuple[dict[str, Any], AnychartError | None]:
@@ -370,8 +474,8 @@ def emit_result(
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w", encoding="utf-8", newline="") as stream:
         emit(result, fmt, stream)
-    count = len(result.get("rows") or result.get("properties") or [])
-    noun = "row(s)" if "rows" in result else "property(ies)"
+    count = len(result.get("rows") or result.get("properties") or result.get("groups") or [])
+    noun = "row(s)" if "rows" in result else "group(s)" if "groups" in result else "property(ies)"
     info(f"Saved {count} {noun} as {fmt} to {path}", stderr)
 
 
@@ -380,6 +484,11 @@ def _output_stem(result: dict[str, Any]) -> str:
     source = result.get("source") or {}
     if result.get("schema") == "anychart.props/1":
         return f"{(result.get('type') or {}).get('key') or 'type'}-props"
+    if result.get("schema") == "anychart.stats/1":
+        meta = result.get("meta") or {}
+        source = meta.get("source") or {}
+        stem = source.get("type") or f"{source.get('kind') or 'rows'}-{str(source.get('id') or '')[-6:]}".rstrip("-")
+        return f"{stem}-by-{(meta.get('group_by') or {}).get('key') or 'group'}"
     if source.get("kind") == "type":
         return str(source.get("type") or "rows")
     return f"{source.get('kind') or 'list'}-{str(source.get('id') or '')[-6:]}"
@@ -394,6 +503,7 @@ def main(
     env: Mapping[str, str] | None = None,
     transport: Transport | None = None,
     renderer: Renderer | None = None,
+    stdin: TextIO | None = None,
     stdout: TextIO | None = None,
     stderr: TextIO | None = None,
 ) -> int:
@@ -431,6 +541,9 @@ def main(
             return 0
         if args.command == "extract":
             emit_result(run_extract(args, client, stderr), args, fmt, stdout, stderr)
+            return 0
+        if args.command == "stats":
+            emit_result(run_stats(args, client, stdin, stderr), args, fmt, stdout, stderr)
             return 0
         parser.error(f"unknown command {args.command!r}")
     except AnychartError as error:

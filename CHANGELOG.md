@@ -2,7 +2,14 @@
 
 All notable changes to anychart. Versions follow [semantic versioning](https://semver.org). Output schemas (`anychart.<name>/N`) and exit codes are versioned separately and only change incompatibly with a new schema number.
 
-## [Unreleased] — Phase 1: Extraction
+## [Unreleased] — Phase 2: Stats
+
+### Added
+- `anychart stats`: group objects by a property and `count`, `sum`, `avg`, `min` or `max` them (`anychart.stats/1`), with `--bucket` for dates, `--top`, `--sort` and `--fallback`.
+- `--rows FILE` (or `-` for stdin) runs stats on saved `anychart.rows/1` output with no API calls.
+- Multi-select and linked-object values count toward each of their groups; empty `--value` properties are left out and counted in `meta.skipped`.
+
+## Phase 1: Extraction
 
 ### Added
 - `anychart spaces` and `anychart types` (`anychart.spaces/1`, `anychart.types/1`).

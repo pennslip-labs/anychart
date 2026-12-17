@@ -58,8 +58,8 @@ anychart is working towards its MVP in phases; see **[`docs/ROADMAP.md`](docs/RO
 | Phase | What | Status |
 | :--- | :--- | :--- |
 | **0. Foundation** | Package, `/v2` client, write-space guard, output and error contracts, `doctor` and `demo` commands, CI | **Done** (awaiting a check against a live Anytype) |
-| **1. Extraction** | `spaces`, `types`, `props`, `extract`: the data standard | Next |
-| **2. Stats** | `stats`: count, sum, average and time buckets | Planned |
+| **1. Extraction** | `spaces`, `types`, `props`, `extract`: the data standard | **Done** (run against a live Anytype) |
+| **2. Stats** | `stats`: count, sum, average and time buckets | **Done** (run against a live Anytype) |
 | **3. Render & push** | `chart`, `push --page --block` | Planned |
 | **4. Recipes** | Recipe files and an in-space Chart Recipe type | Planned |
 | **5. clair-anybot** | The `anytype-chart` skill (the MVP line) | Planned |
@@ -76,6 +76,9 @@ anychart/
 │   ├── config.py            # Settings from environment variables
 │   ├── client.py            # Anytype /v2 client and write-space guard
 │   ├── http.py              # Standard-library HTTP transport
+│   ├── extract.py           # Objects as flat rows (anychart.rows/1)
+│   ├── normalise.py         # Property values to plain JSON values
+│   ├── stats.py             # Grouping and aggregates (anychart.stats/1), no API calls
 │   ├── render.py            # Chart.js configs and the QuickChart renderer
 │   ├── push.py              # Upload, update the image block, verify
 │   ├── output.py            # JSON envelopes and table output
